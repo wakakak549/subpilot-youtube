@@ -2,12 +2,19 @@ const Core = globalThis.YTAICore;
 const UI = globalThis.YTAIUI;
 const form = document.getElementById('configForm');
 form.inert = true;
-const valueFields = ['baseURL', 'apiKey', 'model', 'apiFormat', 'targetLang', 'reasoningEffort', 'requestTimeoutSeconds', 'prefetchSeconds', 'batchSize', 'originalFont', 'translatedFont'];
+const valueFields = ['baseURL', 'apiKey', 'model', 'apiFormat', 'targetLang', 'reasoningEffort', 'requestTimeoutSeconds', 'prefetchSeconds', 'batchSize', 'contextBatchSize', 'originalFont', 'translatedFont'];
 document.getElementById('batchSize').max = Core.MAX_BATCH_SIZE;
 document.getElementById('prefetchSeconds').max = Core.MAX_PREFETCH_SECONDS;
+document.getElementById('contextBatchSize').max = Core.MAX_CONTEXT_BATCH_SIZE;
+document.getElementById('contextBatchCustom').max = Core.MAX_CONTEXT_BATCH_SIZE;
 
 function readConfig() {
   const cfg = Object.fromEntries(valueFields.map(key => [key, document.getElementById(key).value]));
+  // The number field is the editable source of truth. The range input mirrors
+  // it for quick adjustment, but reading only the range would silently discard
+  // a custom value when the form is saved.
+  const customContextBatch = document.getElementById('contextBatchCustom').value;
+  cfg.contextBatchSize = customContextBatch === '' ? cfg.contextBatchSize : customContextBatch;
   cfg.enabled = document.getElementById('enabled').checked;
   cfg.structuredOutput = document.getElementById('structuredOutput').checked;
   cfg.useContext = document.getElementById('useContext').checked;
@@ -18,6 +25,28 @@ function updateOutputs() {
   for (const key of ['originalFont', 'translatedFont', 'prefetchSeconds']) {
     document.getElementById(key + 'Value').textContent = document.getElementById(key).value + (key === 'prefetchSeconds' ? ' 秒' : ' px');
   }
+  const contextValue = document.getElementById('contextBatchCustom').value || document.getElementById('contextBatchSize').value;
+  document.getElementById('contextBatchSizeValue').textContent = contextValue + ' 条';
+  const contextual = document.getElementById('useContext').checked;
+  for (const key of ['prefetchSeconds', 'batchSize']) document.getElementById(key).disabled = contextual;
+  document.getElementById('ordinaryPrefetch').setAttribute('aria-disabled', String(contextual));
+  const model = document.getElementById('model').value;
+  const plamo = Core.isPLaMoTranslateModel(model), hy = Core.isHyMTModel(model);
+  for (const key of ['structuredOutput', 'reasoningEffort']) document.getElementById(key).disabled = plamo || hy;
+  const help = document.getElementById('modelHelp');
+  help.hidden = !plamo && !hy;
+  help.textContent = plamo ? '已启用 PLaMo Translate 专用适配：自动指定目标语言，整批字幕翻译，无需严格 JSON 输出。' :
+    hy ? '已启用 Hy-MT2 专用适配：使用纯文本翻译和推荐采样参数，无需严格 JSON 输出。' : '';
+  document.getElementById('modelDocs').href = plamo ? 'https://huggingface.co/pfnet/plamo-3-translate-2b-GGUF' :
+    hy ? 'https://huggingface.co/tencent/Hy-MT2-7B-GGUF' : 'https://github.com/wakakak549/subpilot-youtube#configure-your-api';
+}
+function syncContextBatch(source) {
+  const value = Core.clamp(source.value, 1, Core.MAX_CONTEXT_BATCH_SIZE, Core.DEFAULTS.contextBatchSize);
+  const slider = document.getElementById('contextBatchSize');
+  const custom = document.getElementById('contextBatchCustom');
+  if (source.id === 'contextBatchSize') custom.value = value;
+  else if (source.value !== '') { custom.value = value; slider.value = value; }
+  updateOutputs();
 }
 function fillConfig(cfg) {
   for (const key of valueFields) {
@@ -28,6 +57,7 @@ function fillConfig(cfg) {
   document.getElementById('enabled').checked = cfg.enabled;
   document.getElementById('structuredOutput').checked = cfg.structuredOutput;
   document.getElementById('useContext').checked = cfg.useContext;
+  document.getElementById('contextBatchCustom').value = cfg.contextBatchSize;
   form.querySelector(`[name="viewMode"][value="${cfg.viewMode}"]`).checked = true;
   updateOutputs();
 }
@@ -76,6 +106,7 @@ document.getElementById('loadModels').addEventListener('click', async event => {
     document.getElementById('modelOptions').replaceChildren(...response.models.map(model => new Option(model, model)));
     const selected = !response.models.includes(cfg.model);
     if (selected) document.getElementById('model').value = response.models[0];
+    updateOutputs();
     UI.notice(`已获取 ${response.models.length} 个模型` + (selected ? ' · 已选择 ' + response.models[0] : ''), 'success');
   } catch (error) { UI.notice(error.message, 'error'); }
   finally { UI.busy(button, false); }
@@ -102,6 +133,8 @@ document.getElementById('toggleKey').addEventListener('click', event => {
   button.replaceChildren(icon); UI.icons();
 });
 form.addEventListener('input', updateOutputs);
+document.getElementById('contextBatchSize').addEventListener('input', event => syncContextBatch(event.currentTarget));
+document.getElementById('contextBatchCustom').addEventListener('input', event => syncContextBatch(event.currentTarget));
 UI.icons();
 UI.request({ type: 'GET_CONFIG' }).then(response => fillConfig(response.config))
   .catch(error => UI.notice(error.message, 'error')).finally(() => { form.inert = false; });

@@ -41,11 +41,12 @@ async function broadcastConfig(cfg) {
   await Promise.allSettled(tabs.map(tab => chrome.tabs.sendMessage(tab.id, { type: 'CONFIG_CHANGED', config: Core.publicConfig(cfg) })));
 }
 
-function validateTranslation(message, sender) {
+function validateTranslation(message, sender, cfg) {
   // sender.url can retain the original document URL after YouTube SPA navigation.
   if (!sender.tab?.id || Core.getVideoId(sender.tab.url || sender.url) !== message.videoId) throw new ApiError('INVALID', '字幕请求来自无效视频');
   if (typeof message.sessionId !== 'string' || message.sessionId.length > 80 || typeof message.trackId !== 'string' || message.trackId.length > 256) throw new ApiError('INVALID', '字幕会话无效');
-  if (!Array.isArray(message.lines) || !message.lines.length || message.lines.length > Core.MAX_BATCH_SIZE) throw new ApiError('INVALID', '字幕批量大小无效');
+  const maxLines = cfg.useContext ? Core.MAX_CONTEXT_BATCH_SIZE : Core.MAX_BATCH_SIZE;
+  if (!Array.isArray(message.lines) || !message.lines.length || message.lines.length > maxLines) throw new ApiError('INVALID', '字幕批量大小无效');
   if (message.videoTitle !== undefined && (typeof message.videoTitle !== 'string' || message.videoTitle.length > Core.MAX_VIDEO_TITLE_LENGTH)) throw new ApiError('INVALID', '视频标题无效');
   const ids = new Set();
   for (const line of message.lines) {
@@ -66,8 +67,8 @@ async function handle(message, sender) {
     return { ok: true };
   }
   if (message.type === 'TRANSLATE_BATCH') {
-    validateTranslation(message, sender);
     const cfg = await getConfig();
+    validateTranslation(message, sender, cfg);
     if (!cfg.enabled || cfg.viewMode === 'original') return { translations: [], error: { code: 'CANCELLED', message: '翻译已关闭' } };
     const key = sender.tab.id + ':' + message.sessionId;
     if (jobs.has(key)) throw new ApiError('BUSY', '当前字幕仍在翻译');

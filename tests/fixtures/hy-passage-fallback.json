@@ -1,0 +1,135 @@
+{
+  "description": "Fragmented English dialogue reconstructed from the reported topic. The 28-marker response is the actual LM Studio response immediately preceding isolated retries at 2026-11-08 17:36:31; the original request text was not logged.",
+  "videoTitle": "Does The Universe Need A Creator?",
+  "lines": [
+    {
+      "id": 0,
+      "text": "So, Chuck, >> yes, >> we have not talked about God in a while."
+    },
+    {
+      "id": 1,
+      "text": ">> Well, there is a reason for that."
+    },
+    {
+      "id": 2,
+      "text": ">> Right. Just because the history of"
+    },
+    {
+      "id": 3,
+      "text": "civilization, whenever people have gods,"
+    },
+    {
+      "id": 4,
+      "text": "the gods they worship are on high. The heavens have been"
+    },
+    {
+      "id": 5,
+      "text": "associated, right, with divinity."
+    },
+    {
+      "id": 6,
+      "text": ">> Correct."
+    },
+    {
+      "id": 7,
+      "text": ">> From the very beginning."
+    },
+    {
+      "id": 8,
+      "text": ">> Right."
+    },
+    {
+      "id": 9,
+      "text": ">> Okay. So my field of astrophysics is"
+    },
+    {
+      "id": 10,
+      "text": "directly confronting many people"
+    },
+    {
+      "id": 11,
+      "text": "with questions about our existence, right?"
+    },
+    {
+      "id": 12,
+      "text": ">> For that reason."
+    },
+    {
+      "id": 13,
+      "text": ">> Mommy, where is heaven? Oh, it is up"
+    },
+    {
+      "id": 14,
+      "text": "there. No, it is not, because I have a"
+    },
+    {
+      "id": 15,
+      "text": "telescope."
+    },
+    {
+      "id": 16,
+      "text": ">> It is not up there, Mommy."
+    },
+    {
+      "id": 17,
+      "text": ">> Right. So you have that intersection, right,"
+    },
+    {
+      "id": 18,
+      "text": ">> of people being curious about what is going on in modern astrophysics."
+    },
+    {
+      "id": 19,
+      "text": ">> Okay. If you are religious or"
+    },
+    {
+      "id": 20,
+      "text": "prone to be religious, >> right, >> which you think everybody is"
+    },
+    {
+      "id": 21,
+      "text": ">> perhaps. We are all human and it is a human thing."
+    },
+    {
+      "id": 22,
+      "text": "It is a human phenomenon >> given how prevalent it is."
+    },
+    {
+      "id": 23,
+      "text": ">> Exactly. Throughout our existence. Exactly. Some of the"
+    },
+    {
+      "id": 24,
+      "text": "earliest records of communication are exactly that."
+    },
+    {
+      "id": 25,
+      "text": ">> Right. Like Neanderthal burial rites. Right."
+    },
+    {
+      "id": 26,
+      "text": ">> Right. You can only do that if you think there is an afterlife or"
+    },
+    {
+      "id": 27,
+      "text": "supernatural forces. Yes, >> I think there is a yearning"
+    },
+    {
+      "id": 28,
+      "text": ">> to see things that are unknown"
+    },
+    {
+      "id": 29,
+      "text": "in the universe. You have heard about it, >> huge unknowns like dark matter and dark"
+    },
+    {
+      "id": 30,
+      "text": "energy."
+    },
+    {
+      "id": 31,
+      "text": ">> Two extremely mysterious modern parts"
+    }
+  ],
+  "incompleteResponse": "[0] 那么，Chuck，>> 是的，>> 我们已经有一段时间没讨论上帝了。\n[1] >> 哦，这是有原因的。\n[2] >> 没错。只是因为文明的历史中，\n[3] 每当人们信奉神灵时，\n[4] 那些他们敬仰的神，都会处于高位。天空一直与\n[5] 神性联系在一起，对吧，>> 与神相关。\n[6] >> 正确。\n[7] >> 从一开始就是如此。\n[8] >> 没错。\n[9] >> 好的。所以我的天体物理学领域\n[10] 直接涉及许多人对我们存在的疑问，对吗？\n[11] >> 正是出于这个原因。\n[12] >> 因为那个缘故。\n[13] >> 妈妈，天堂在哪儿？哦，它在上面\n[14] 那里。不，不是因为我有\n[15] 望远镜。\n[16] >> 妈妈，它不在上面。\n[17] >> 对。所以，你们有这种交集，对吧，\n[18] >> 即人们的好奇心与现代天体物理学究竟发生什么。\n[19] >> 好的。如果你有宗教信仰或\n[20] 容易产生宗教情绪，>> 没错，>> 那就是认为每个人都是\n[21] >> 也许是的。我们人类天生就具有这种倾向。\n[22] 这是人类固有的现象 >> 鉴于其普遍程度。\n[23] >> 完全正确。在我们整个存在过程中。完全正确。一些最早的交流记录正是如此。\n[24] >> 正确。例如尼安德特人的葬礼仪式。对吧。\n[25] >> 对。只有认为有来世或超自然力量的人才能这样做。是的，>> 我认为有一种渴望，\n[26] >> 去探索宇宙中未知的事物。你听说过，>> 像暗物质和暗能量这样巨大的未知事物。\n[27] >> 现代的两个极其神秘的部分"
+}

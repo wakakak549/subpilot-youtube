@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "SubPilot - YouTube AI 双语字幕",
-  "version": "0.1.9",
-  "description": "使用自己的 AI API 翻译 YouTube 字幕，支持双语显示、提前翻译和本地缓存。",
+  "version": "0.1.16",
+  "description": "YouTube 双语字幕翻译扩展，针对 PLaMo 3 Translate 优化，支持自选 AI 接口和 LM Studio 本地模型。",
   "minimum_chrome_version": "116",
   "permissions": ["storage"],
   "host_permissions": ["https://www.youtube.com/*"],

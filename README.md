@@ -1,21 +1,21 @@
 # SubPilot
 
-**Translate YouTube captions with your own AI API or a local LM Studio model.**
+**YouTube bilingual subtitle translation optimized for PLaMo 3 Translate, with support for your own AI API or a local LM Studio model.**
 
 English | [简体中文](README.zh-CN.md)
 
 SubPilot is a Chrome Manifest V3 extension that translates existing YouTube captions and displays them in sync with playback. Bring your own API endpoint, key, and model; no SubPilot account or backend is required.
 
-Current version: **0.1.9**. The settings and popup are currently in Simplified Chinese. The default translation language is Simplified Chinese and can be changed in settings.
+Current version: **0.1.16**. The settings and popup are currently in Simplified Chinese. The default translation language is Simplified Chinese and can be changed in settings.
 
 ## Features
 
 - Bilingual, translation-only, and original-only display, with adjustable font sizes and fullscreen support.
 - OpenAI Chat Completions-compatible APIs, including local LM Studio servers.
-- Up to **100 subtitle segments per request**, with a configurable **15–600 second** look-ahead window.
-- Video-title and adjacent-caption context enabled by default. Hy-MT2 uses batches of up to **8 segments**, displayed individually on their original timestamps.
+- Ordinary mode supports up to **100 subtitle segments per request**, with a configurable **15–600 second** look-ahead window.
+- Context mode is enabled by default with **16-segment** batches, adjustable from **1 to 256** with a range slider or custom number field. It starts the next batch when half of the current playable queue remains, and displays each subtitle on its original timestamp.
 - Local translation cache, bounded retries, cancellation on video changes, and native-caption fallback on errors.
-- Dedicated Hy-MT2 prompts and output validation to reject merged paragraphs, missing IDs, and echoed instructions.
+- Native PLaMo 3 Translate requests and output checks catch missing IDs, overly long translations, and echoed instructions.
 - Simplified and Traditional Chinese caption tracks stay as native YouTube subtitles and never call the translation API.
 - API keys stored in local extension storage; access to your API host is requested when you configure it.
 
@@ -37,13 +37,13 @@ Requires desktop **Chrome 116+** and a YouTube video with existing captions.
 
 The checked-in `extension/` folder is ready to load. **Node.js is only needed for development.**
 
-To update an unpacked installation, replace or pull the files, reload SubPilot on `chrome://extensions/`, then refresh YouTube. Version 0.1.9 keeps your API settings and the translation cache from 0.1.8.
+To update an unpacked installation, replace or pull the files, reload SubPilot on `chrome://extensions/`, then refresh YouTube. Version 0.1.16 keeps API settings and uses a distinct native PLaMo request/cache identity so earlier generic JSON results are not reused.
 
 ## Configure your API
 
 SubPilot sends requests to **`/chat/completions`** under the base URL. Responses API-only services are not supported. Use a model ID actually served by your provider.
 
-The model-specific prompt, sampling, and output validation documented here are optimized for **Hy-MT2**. This README makes no quality or compatibility claim for any particular cloud model.
+SubPilot recommends the **GGUF version of PLaMo 3 Translate**. The code retains Hy-MT2 support for backward compatibility.
 
 | Setting | Default / behavior |
 | --- | --- |
@@ -51,18 +51,18 @@ The model-specific prompt, sampling, and output validation documented here are o
 | Model | Your provider's exact model ID |
 | API format | Automatic; loopback URLs use compatibility mode |
 | Target language | Simplified Chinese; editable |
-| Strict JSON output | Enabled; disable if your service lacks JSON Schema support |
-| Reasoning effort | Low; choose Auto if your cloud service rejects the parameter |
+| Strict JSON output | Enabled by default. Automatically disabled for PLaMo 3 Translate. Turn it off if your service lacks JSON Schema support. |
+| Reasoning effort | Low by default. Omitted for PLaMo 3 Translate. Choose Auto if your service rejects this parameter. |
 | Request timeout | 120 seconds; configurable from 15 to 300 |
-| Batch size | 6 segments; configurable from 1 to 100 |
-| Look-ahead | 45 seconds; configurable from 15 to 600 |
-| Title and caption context | Enabled; video title and up to 3 captions before and after each batch |
+| Ordinary batch size | 6 segments; configurable from 1 to 100 |
+| Ordinary look-ahead | 45 seconds; configurable from 15 to 600 |
+| Title and caption context | Enabled; 16-segment batches by default, adjustable from 1–256, refill at half the remaining queue, video title and up to 3 captions before and after each batch |
 
 For a remote third-party compatible endpoint, choose **LM Studio / 兼容接口** under **接口兼容设置**. This uses `max_tokens` and omits OpenAI-specific reasoning parameters. For a local proxy that expects OpenAI parameters, explicitly choose **OpenAI**.
 
-The batch size is an upper bound. The current playback position, look-ahead window, and cache determine how many segments are sent. With context enabled, Hy-MT2 uses at most 8 segments per request; smaller configured batches stay smaller. Disabling **结合标题与前后字幕翻译** (Use title and caption context) restores the configured limit of up to 100. Larger batches can increase latency and output-format failures.
+The ordinary batch size and look-ahead apply only when context mode is disabled. When **结合标题与前后字幕翻译** (Use title and caption context) is enabled, the extension ignores both values and uses the separate context batch setting. The default is 16 captions; the first batch starts immediately, then another starts when half of the next playable queue remains (8 captions with the default). A queue can contain fewer captions at the end of a video or around sparse captions.
 
-For Hy-MT2 context mode, the look-ahead setting triggers the next group rather than cutting it off mid-batch. A group may extend up to **30 seconds beyond** that boundary, which prevents steady playback from requesting each newly entering caption separately. A subtitle inside the normal window must be missing before another group starts. Current missing captions are handled immediately; sparse captions, the end of a video, cache hits, and error recovery can still produce smaller requests.
+The two ordinary controls are disabled while context mode is enabled, but their saved values are retained and become active again when context mode is turned off. Current missing captions are handled immediately; seeks, cache gaps, sparse captions, the end of a video, and error recovery can still produce smaller requests. Larger context batches can increase latency and output-format failures, so choose a size your model can return reliably. Only one request is active at a time.
 
 API usage, including the connection test, is handled and billed by your configured provider. SubPilot does not include API credit or reuse a ChatGPT/Codex login.
 
@@ -75,19 +75,21 @@ API usage, including the connection test, is handled and billed by your configur
 
 For a LAN-hosted LM Studio server, choose compatibility mode explicitly and make sure the server is reachable from your browser. Increase the timeout for slower models.
 
-### Hy-MT2
+### PLaMo 3 Translate
 
-Model IDs containing the supported `hy-mt2` marker automatically use a plain-text translation prompt instead of system messages or JSON Schema, with the sampling settings recommended by the [Hy-MT2 model card](https://huggingface.co/tencent/Hy-MT2-7B-GGUF). Use the model ID supplied by your server; a custom alias without this marker will not activate the special handling.
+Enter the model ID served by LM Studio, for example `plamo-3-translate-2b`. IDs containing the supported `plamo-3-translate` marker enable the adapter automatically. Settings show the detected adapter and disable the JSON/reasoning controls while preserving their values for general models.
 
-Context mode follows the model card's background/source template: the video title and up to 3 preceding and following captions help interpret a small group of subtitles. Only the requested subtitles should be translated. They keep their IDs and original timestamps, so playback still shows one subtitle at a time. Context is supplied with each request; there is no full-video summary or persistent model conversation.
+The adapter uses the native `[plamo-translate]` settings block with an explicit target language code such as `zh-hans`, `zh-hant`, `en`, `ja`, or `ko`. The model detects the source language. Requests set `temperature=0` and the official stop tokens `<|plamo:tag|>` and `<|plamo:bos|>`. JSON Schema and reasoning parameters are omitted. The server must apply the bundled GGUF chat template. A custom alias needs the supported marker to enable the adapter. See the [official GGUF model card](https://huggingface.co/pfnet/plamo-3-translate-2b-GGUF).
 
-Incomplete or reset numbering in a contextual batch triggers individual retranslations of the entire batch, because later IDs may have shifted after the model merged earlier lines. Clearly oversized translations, copied reference text, and echoed instructions are rejected before display or caching. Recovery requests omit context and use a simple single-subtitle prompt. Titles, surrounding captions, and the context setting are included in cache keys. This recovery adds requests and latency; output validation does not guarantee translation accuracy.
+The extension combines a batch into one continuous passage with `[id]` boundaries. The model translates that passage; the extension maps the returned markers back to cue IDs and timestamps. The title and up to 3 neighboring captions on each side are supplied as native `context`, and omitted when context is disabled. The same default 16-caption batch, 1–256 controls, and 50% refill behavior apply.
 
-The 0.1.8 context prompt was checked against an already loaded **Hy-MT2-1.8B** in LM Studio using two constructed 8-caption examples, with complete ID mapping and cache reuse. In those examples, “bank” was translated as a riverbank or a financial institution according to the background. This version's context mode has not yet been tested on a real 7B model or evaluated across full videos.
+Missing, reordered, or reset IDs invalidate the entire group. The extension also retries when a caption containing words yields only punctuation or when the output hits its token limit. In context mode, recovery retries progressively smaller groups while keeping the title, neighboring captions, and full original passage. If a final group of 2–3 captions still fails validation, the extension makes one last request per caption, each with the full original passage as reference. Any caption that still fails falls back to YouTube's original text, and translation continues for later groups. These extra requests increase the wait for the affected passage. The popup shows how many captions fell back and lets you retry. Ordinary mode retains single-caption recovery.
+
+Sample checks used the extension’s translation module with PLaMo 3 Translate 2B loaded locally. A reconstructed 16-caption passage completed in one request in about 1.5 seconds. A 16-caption passage numbered from 100 completed in one request in about 1.7 seconds. A 32-caption example returned all IDs through 32/16/16/8/8 grouped requests in about 9.3 seconds, and a repeat request reused all cached translations. The same sentence containing `bank` was translated with the riverbank sense in a river context and the financial sense in a deposit context. Full-video testing is still pending. The model can still move content across markers, and structural checks alone cannot verify semantic alignment. The extension currently has no separate semantic alignment step for translations without markers.
 
 ## Privacy and permissions
 
-- Subtitle text and translation instructions are sent to **your configured API endpoint**. With context enabled (the default), requests also include the video title and up to 3 captions on each side of the batch, including for Hy-MT2. Disable the context setting to omit that background.
+- Subtitle text and translation settings are sent to **your configured API endpoint**. With context enabled (the default), requests also include the video title and up to 3 captions on each side of the batch. Recovery requests for smaller groups or individual captions can also include the full original passage as reference. Disable context to omit that background.
 - Keys, settings, and translations stay in `chrome.storage.local`, rather than Chrome Sync. Storage access is restricted to trusted extension contexts; content scripts receive settings without the key. Local storage is not a dedicated encrypted secret vault.
 - The extension has fixed access to `www.youtube.com` and asks for access to the configured API host when saving or testing its configuration.
 - There is no SubPilot analytics service, account system, or translation relay. Your API provider's own data policies still apply.
@@ -122,13 +124,13 @@ node tests/youtube-smoke.mjs
 # A real, already loaded local LM Studio model; sends translation requests
 node tests/lmstudio-smoke.mjs
 
-# Title/adjacent-caption examples on an already loaded local Hy-MT2 model
-node tests/context-smoke.mjs
+# Native requests, grouped recovery and caching on a loaded local PLaMo 3 Translate
+node tests/plamo-smoke.mjs
 ```
 
 The YouTube smoke script defaults to the standard Windows Chrome path; set `YTAI_BROWSER_PATH` on other systems. LM Studio checks only connect to loopback addresses and do not load or switch models.
 
-The current regression suite covers **60 core tests and 30 browser integration checks**. See the [verification notes](docs/verification.md) and the [merged-subtitle bug report](docs/bugs/merged-subtitles.md) for tested behavior and remaining real-video validation. Local profiles, API diagnostics, and screenshots generated under `.cache/` and `artifacts/` are excluded from Git.
+The current regression suite covers **84 core tests and 38 browser integration checks**. See the [verification notes](docs/verification.md) and the [merged-subtitle bug report](docs/bugs/merged-subtitles.md) for tested behavior and remaining real-video validation. Local profiles, API diagnostics, and screenshots generated under `.cache/` and `artifacts/` are excluded from Git.
 
 ## Contributing
 

@@ -1,7 +1,7 @@
 {
   "name": "subpilot-youtube",
-  "version": "0.1.9",
-  "description": "Translate YouTube captions with your own AI API or a local LM Studio model.",
+  "version": "0.1.16",
+  "description": "YouTube bilingual subtitle translation optimized for PLaMo 3 Translate, with support for your own AI API or a local LM Studio model.",
   "license": "MIT",
   "repository": {
     "type": "git",

@@ -13,6 +13,7 @@
     viewMode: 'bilingual',
     prefetchSeconds: 45,
     batchSize: 6,
+    contextBatchSize: 16,
     useContext: true,
     originalFont: 18,
     translatedFont: 22
@@ -22,8 +23,7 @@
   const MAX_BODY_SIZE = 8 * 1024 * 1024;
   const MAX_BATCH_SIZE = 100;
   const MAX_PREFETCH_SECONDS = 600;
-  const MAX_CONTEXT_BATCH_SIZE = 8;
-  const MAX_CONTEXT_PREFETCH_EXTRA_MS = 30000;
+  const MAX_CONTEXT_BATCH_SIZE = 256;
   const MAX_VIDEO_TITLE_LENGTH = 500;
   const TERMINAL = /[.!?。！？…][\s)"'』」]*$/;
 
@@ -39,6 +39,10 @@
 
   function isHyMTModel(model) {
     return /(?:^|[\/_-])hy[-_]?mt2(?:[\/_-]|$)/i.test(String(model || ''));
+  }
+
+  function isPLaMoTranslateModel(model) {
+    return /(?:^|[\/_-])plamo[-_]?3[-_]translate(?:[\/_.-]|$)/i.test(String(model || ''));
   }
 
   function isCompatibleAPI(cfg) {
@@ -70,6 +74,7 @@
     cfg.requestTimeoutSeconds = clamp(cfg.requestTimeoutSeconds, 15, 300, DEFAULTS.requestTimeoutSeconds);
     cfg.prefetchSeconds = clamp(cfg.prefetchSeconds, 15, MAX_PREFETCH_SECONDS, DEFAULTS.prefetchSeconds);
     cfg.batchSize = clamp(cfg.batchSize, 1, MAX_BATCH_SIZE, DEFAULTS.batchSize);
+    cfg.contextBatchSize = clamp(cfg.contextBatchSize, 1, MAX_CONTEXT_BATCH_SIZE, DEFAULTS.contextBatchSize);
     cfg.originalFont = clamp(cfg.originalFont, 12, 32, 18);
     cfg.translatedFont = clamp(cfg.translatedFont, 12, 36, 22);
     return Object.fromEntries(Object.keys(DEFAULTS).map(key => [key, cfg[key]]));
@@ -201,19 +206,29 @@
     return index >= 0 && timeMs < cues[index].end ? index : -1;
   }
 
-  function pickBatch(cues, timeMs, cfg) {
+  function pickBatch(cues, timeMs, cfg, failedCueIds) {
     const active = activeIndex(cues, timeMs);
-    const end = timeMs + cfg.prefetchSeconds * 1000;
-    const contextualHy = cfg.useContext !== false && isHyMTModel(cfg.model);
-    const limit = contextualHy ? Math.min(cfg.batchSize, MAX_CONTEXT_BATCH_SIZE) : cfg.batchSize;
-    // Start only when an untranslated cue enters the look-ahead window.
-    // Finish that group slightly beyond the boundary so rolling playback
-    // does not send one request for every newly entering subtitle.
-    const batchEnd = end + (contextualHy ? MAX_CONTEXT_PREFETCH_EXTRA_MS : 0);
-    const candidates = cues.filter(cue => !cue.translated &&
-      (cue.id === active || (cue.start >= timeMs && cue.start <= batchEnd)));
-    if (!candidates.length || (candidates[0].id !== active && candidates[0].start > end)) return null;
-    const lines = candidates.slice(0, limit).map(({ id, text }) => ({ id, text }));
+    let selected;
+    if (cfg.useContext !== false) {
+      const contextBatchSize = clamp(cfg.contextBatchSize, 1, MAX_CONTEXT_BATCH_SIZE, DEFAULTS.contextBatchSize);
+      const refillThreshold = Math.max(1, Math.floor(contextBatchSize / 2));
+      const start = active >= 0 ? active : cues.findIndex(cue => cue.start >= timeMs);
+      if (start < 0) return null;
+      const processed = cue => cue.translated || failedCueIds?.has(cue.id);
+      let missing = start;
+      while (missing < cues.length && processed(cues[missing])) missing++;
+      // Original captions cover failed slots in the contiguous playback queue.
+      if (missing === cues.length || missing - start > refillThreshold) return null;
+      // Keep a fixed context window; cached holes must not pull unrelated
+      // distant subtitles into the batch just to reach the configured size.
+      selected = cues.slice(missing, missing + contextBatchSize).filter(cue => !processed(cue));
+    } else {
+      const end = timeMs + cfg.prefetchSeconds * 1000;
+      selected = cues.filter(cue => !cue.translated &&
+        (cue.id === active || (cue.start >= timeMs && cue.start <= end))).slice(0, cfg.batchSize);
+    }
+    if (!selected.length) return null;
+    const lines = selected.map(({ id, text }) => ({ id, text }));
     return {
       lines,
       context_before: cues.slice(Math.max(0, lines[0].id - 3), lines[0].id).map(cue => cue.text),
@@ -412,7 +427,7 @@
   }
 
   globalThis.YTAICore = Object.freeze({
-    DEFAULTS, CHANNEL, MAX_BODY_SIZE, MAX_BATCH_SIZE, MAX_PREFETCH_SECONDS, MAX_CONTEXT_BATCH_SIZE, MAX_CONTEXT_PREFETCH_EXTRA_MS, MAX_VIDEO_TITLE_LENGTH, VIDEO_ID_RE, clamp, isLocalAPI, isHyMTModel, isCompatibleAPI, normalizeBaseURL, normalizeConfig, publicConfig,
+    DEFAULTS, CHANNEL, MAX_BODY_SIZE, MAX_BATCH_SIZE, MAX_PREFETCH_SECONDS, MAX_CONTEXT_BATCH_SIZE, MAX_VIDEO_TITLE_LENGTH, VIDEO_ID_RE, clamp, isLocalAPI, isHyMTModel, isPLaMoTranslateModel, isCompatibleAPI, normalizeBaseURL, normalizeConfig, publicConfig,
     getVideoId, captionURL, trackKey, isChineseLanguage, isChineseTrack, parseCaptions, normalizeCues, groupCues, activeIndex, pickBatch, parseTranslations, parseLineTranslations, cleanTranslationText, isTranslationPlausible, digest
   });
 })();

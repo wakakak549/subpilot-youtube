@@ -49,11 +49,11 @@ test('prefetch is bounded, includes the active long cue, and excludes distant su
     { id: 1, start: 10000, end: 12000, text: 'Nearby.' },
     { id: 2, start: 120000, end: 122000, text: 'Distant.' }
   ];
-  const batch = Core.pickBatch(cues, 8000, { ...Core.DEFAULTS, prefetchSeconds: 15 });
+  const batch = Core.pickBatch(cues, 8000, { ...Core.DEFAULTS, useContext: false, prefetchSeconds: 15 });
   assert.deepEqual(batch.lines.map(line => line.id), [0, 1]);
   assert.equal(batch.context_after[0], 'Distant.');
   cues[0].translated = 'Done'; cues[1].translated = 'Done';
-  assert.equal(Core.pickBatch(cues, 8000, { ...Core.DEFAULTS, prefetchSeconds: 15 }), null);
+  assert.equal(Core.pickBatch(cues, 8000, { ...Core.DEFAULTS, useContext: false, prefetchSeconds: 15 }), null);
 });
 
 test('caption URLs and video navigation cannot cross video or origin boundaries', () => {
@@ -100,7 +100,7 @@ test('configuration preserves the requested model and keeps secrets out of publi
 
 test('larger batches reach 100 subtitles while respecting prefetch and translated entries', () => {
   const cues = Array.from({ length: 130 }, (_, id) => ({ id, start: id * 3000, end: id * 3000 + 2800, text: `Subtitle ${id}.` }));
-  const cfg = Core.normalizeConfig({ batchSize: 100, prefetchSeconds: 600 });
+  const cfg = Core.normalizeConfig({ batchSize: 100, prefetchSeconds: 600, useContext: false });
   const batch = Core.pickBatch(cues, 0, cfg);
   assert.equal(batch.lines.length, 100);
   assert.deepEqual(batch.context_after, ['Subtitle 100.', 'Subtitle 101.', 'Subtitle 102.']);
@@ -114,63 +114,118 @@ test('larger batches reach 100 subtitles while respecting prefetch and translate
   assert.equal(Core.normalizeConfig({ batchSize: 6, prefetchSeconds: 45 }).batchSize, 6);
 });
 
-test('Hy-MT2 context windows cap requests at eight while the legacy 100-segment option remains available', () => {
+test('context mode defaults to sixteen cues and ignores ordinary batch and time settings', () => {
   const cues = Array.from({ length: 120 }, (_, id) => ({ id, start: id * 3000, end: id * 3000 + 2800, text: `Line ${id}.` }));
   const cfg = Core.normalizeConfig({ model: 'hy-mt2-7b', batchSize: 100, prefetchSeconds: 600 });
   assert.equal(cfg.useContext, true);
+  assert.equal(cfg.contextBatchSize, 16);
   const batch = Core.pickBatch(cues, 12000, cfg);
-  assert.deepEqual(batch.lines.map(line => line.id), [4, 5, 6, 7, 8, 9, 10, 11]);
+  assert.deepEqual(batch.lines.map(line => line.id), Array.from({ length: 16 }, (_, index) => index + 4));
   assert.deepEqual(batch.context_before, ['Line 1.', 'Line 2.', 'Line 3.']);
-  assert.deepEqual(batch.context_after, ['Line 12.', 'Line 13.', 'Line 14.']);
+  assert.deepEqual(batch.context_after, ['Line 20.', 'Line 21.', 'Line 22.']);
   assert.equal(Core.pickBatch(cues, 0, { ...cfg, useContext: false }).lines.length, 100);
-  assert.equal(Core.pickBatch(cues, 0, { ...cfg, batchSize: 4 }).lines.length, 4);
+  for (const model of ['hy-mt2-1.8b', 'another-model']) {
+    for (const batchSize of [1, 4, 100]) {
+      assert.equal(Core.pickBatch(cues, 0, { ...cfg, model, batchSize, prefetchSeconds: 15 }).lines.length, 16);
+    }
+  }
+  assert.equal(Core.normalizeConfig({ contextBatchSize: 0 }).contextBatchSize, 1);
+  assert.equal(Core.normalizeConfig({ contextBatchSize: 99 }).contextBatchSize, 99);
+  assert.equal(Core.normalizeConfig({ contextBatchSize: 256 }).contextBatchSize, 256);
+  assert.equal(Core.normalizeConfig({ contextBatchSize: 257 }).contextBatchSize, 256);
+  assert.equal(Core.normalizeConfig({ contextBatchSize: 12 }).contextBatchSize, 12);
 });
 
-test('rolling playback refills full Hy-MT2 groups instead of sending each cue at the prefetch boundary', () => {
+test('continuous playback keeps a bounded context queue independent of the ordinary prefetch window', () => {
   for (const prefetchSeconds of [15, 180]) {
     const cues = Array.from({ length: 240 }, (_, id) => ({ id, start: id * 3000, end: id * 3000 + 2800, text: `Line ${id}.` }));
-    const cfg = Core.normalizeConfig({ model: 'hy-mt2-1.8b', batchSize: 20, prefetchSeconds });
+    const cfg = Core.normalizeConfig({ model: 'hy-mt2-1.8b', batchSize: 20, prefetchSeconds, contextBatchSize: 8 });
     const requests = [];
     for (let time = 0; time <= 180000; time += 750) {
       let batch;
       while ((batch = Core.pickBatch(cues, time, cfg))) {
         assert.equal(batch.lines.length, 8);
-        assert.ok(cues[batch.lines[0].id].start <= time + prefetchSeconds * 1000);
         for (const line of batch.lines) {
           assert.equal(cues[line.id].translated, undefined);
-          assert.ok(cues[line.id].start <= time + prefetchSeconds * 1000 + 30000);
           cues[line.id].translated = 'Done';
         }
         requests.push({ time, ids: batch.lines.map(line => line.id) });
-        assert.ok(requests.length < 100, 'refilling must stop at the finite horizon');
+        assert.ok(requests.length < 100, 'refilling must stop until more cues have played');
       }
+      const start = Math.floor(time / 3000);
+      assert.ok(cues.slice(start).filter(cue => cue.translated).length <= 12);
     }
-    assert.ok(requests.filter(request => request.time > 0).length >= 5);
+    assert.deepEqual(requests.map(request => request.time), [0, 12000, 36000, 60000, 84000, 108000, 132000, 156000, 180000]);
     assert.equal(new Set(requests.flatMap(request => request.ids)).size, requests.length * 8);
   }
 });
 
-test('context refill may finish a group up to 30 seconds beyond the horizon but cannot chain into distant captions', () => {
-  const cues = [
-    { id: 0, start: 0, end: 10000, text: 'Current.' },
-    { id: 1, start: 10000, end: 12000, text: 'Nearby.' },
-    { id: 2, start: 25000, end: 27000, text: 'Beyond the boundary.' },
-    { id: 3, start: 50000, end: 52000, text: 'Within the allowance.' },
-    { id: 4, start: 54000, end: 56000, text: 'Outside the allowance.' },
-    { id: 5, start: 120000, end: 122000, text: 'Distant.' }
-  ];
-  const cfg = Core.normalizeConfig({ model: 'hy-mt2-7b', prefetchSeconds: 15, batchSize: 8 });
-  const batch = Core.pickBatch(cues, 8000, cfg);
-  assert.deepEqual(batch.lines.map(line => line.id), [0, 1, 2, 3]);
-  assert.deepEqual(batch.context_after, ['Outside the allowance.', 'Distant.']);
-  for (const cue of cues.slice(0, 3)) cue.translated = 'Done';
-  assert.equal(Core.pickBatch(cues, 8000, cfg), null, 'an outside cue alone cannot trigger another refill');
-  assert.deepEqual(Core.pickBatch(cues, 35000, cfg).lines.map(line => line.id), [3, 4]);
+test('context replenishes at half a configurable batch and waits again after adding it', () => {
+  const cues = Array.from({ length: 32 }, (_, id) => ({ id, start: id * 3000, end: id * 3000 + 2800, text: `Line ${id}.` }));
+  const cfg = Core.normalizeConfig({ batchSize: 100, prefetchSeconds: 600, contextBatchSize: 8 });
+  const mark = batch => { for (const line of batch.lines) cues[line.id].translated = 'Done'; };
+  mark(Core.pickBatch(cues, 0, cfg));
+  assert.equal(Core.pickBatch(cues, 0, cfg), null);
+  assert.equal(Core.pickBatch(cues, 9100, cfg), null, 'five ready cues are enough');
+  const second = Core.pickBatch(cues, 12100, cfg);
+  assert.deepEqual(second.lines.map(line => line.id), [8, 9, 10, 11, 12, 13, 14, 15]);
+  mark(second);
+  assert.equal(Core.pickBatch(cues, 12100, cfg), null, 'twelve ready cues must not trigger another batch');
+  assert.equal(Core.pickBatch(cues, 33100, cfg), null);
+  assert.deepEqual(Core.pickBatch(cues, 36100, cfg).lines.map(line => line.id), [16, 17, 18, 19, 20, 21, 22, 23]);
+});
+
+test('sixteen-cue context starts the next batch with eight playable cues left', () => {
+  const cues = Array.from({ length: 40 }, (_, id) => ({ id, start: id * 3000, end: id * 3000 + 2800, text: `Line ${id}.` }));
+  const cfg = Core.normalizeConfig({ contextBatchSize: 16 });
+  const first = Core.pickBatch(cues, 0, cfg);
+  assert.equal(first.lines.length, 16);
+  for (const line of first.lines) cues[line.id].translated = 'Done';
+  assert.equal(Core.pickBatch(cues, 21100, cfg), null, 'nine playable cues remain before the threshold');
+  const second = Core.pickBatch(cues, 24100, cfg);
+  assert.deepEqual(second.lines.map(line => line.id), Array.from({ length: 16 }, (_, index) => index + 16));
+  for (const line of second.lines) cues[line.id].translated = 'Done';
+  assert.equal(Core.pickBatch(cues, 48100, cfg), null, 'sixteen playable cues remain before the next threshold');
+  assert.deepEqual(Core.pickBatch(cues, 72100, cfg).lines.map(line => line.id), [32, 33, 34, 35, 36, 37, 38, 39]);
+});
+
+test('odd context batch sizes use the floored half as the refill threshold', () => {
+  const cues = Array.from({ length: 30 }, (_, id) => ({ id, start: id * 3000, end: id * 3000 + 2800, text: `Line ${id}.` }));
+  const cfg = Core.normalizeConfig({ contextBatchSize: 15 });
+  const first = Core.pickBatch(cues, 0, cfg);
+  assert.equal(first.lines.length, 15);
+  for (const line of first.lines) cues[line.id].translated = 'Done';
+  assert.equal(Core.pickBatch(cues, 21100, cfg), null, 'eight remaining cues are above floor(15 / 2)');
+  assert.deepEqual(Core.pickBatch(cues, 24100, cfg).lines.map(line => line.id), Array.from({ length: 15 }, (_, index) => index + 15));
+});
+
+test('256-cue context batches refill at 128 remaining cues without ordinary mode limits', () => {
+  const cues = Array.from({ length: 600 }, (_, id) => ({ id, start: id * 3000, end: id * 3000 + 2800, text: `Line ${id}.` }));
+  const cfg = Core.normalizeConfig({ contextBatchSize: 256, batchSize: 1, prefetchSeconds: 15 });
+  const first = Core.pickBatch(cues, 100, cfg);
+  assert.deepEqual(first.lines.map(line => line.id), Array.from({ length: 256 }, (_, id) => id));
+  for (const line of first.lines) cues[line.id].translated = 'Done';
+  assert.equal(Core.pickBatch(cues, 127 * 3000 + 100, cfg), null, '129 remaining cues defer refill');
+  const next = Core.pickBatch(cues, 128 * 3000 + 100, cfg);
+  assert.deepEqual(next.lines.map(line => line.id), Array.from({ length: 256 }, (_, id) => id + 256));
+  for (const line of next.lines) cues[line.id].translated = 'Done';
+  assert.equal(Core.pickBatch(cues, 128 * 3000 + 100, cfg), null, 'refill must not immediately start a third batch');
+  const tail = Core.pickBatch(cues, 384 * 3000 + 100, cfg);
+  assert.deepEqual(tail.lines.map(line => line.id), Array.from({ length: 88 }, (_, id) => id + 512));
+  assert.equal(Core.normalizeConfig({ batchSize: 256 }).batchSize, 100);
+});
+
+test('context counts cues across timestamp gaps and does not translate already expired subtitles', () => {
+  const cues = Array.from({ length: 12 }, (_, id) => ({ id, start: id * 120000, end: id * 120000 + 2000, text: `Line ${id}.` }));
+  const cfg = Core.normalizeConfig({ batchSize: 1, prefetchSeconds: 15, contextBatchSize: 8 });
+  assert.equal(Core.pickBatch(cues, 0, cfg).lines.length, 8);
+  assert.deepEqual(Core.pickBatch(cues, 2000, cfg).lines.map(line => line.id), [1, 2, 3, 4, 5, 6, 7, 8]);
+  assert.equal(Core.pickBatch(cues, 2000000, cfg), null);
 });
 
 test('urgent cues, seeks, cache gaps and short tails do not wait to form a full context group', () => {
   const cues = Array.from({ length: 13 }, (_, id) => ({ id, start: id * 3000, end: id * 3000 + 2800, text: `Line ${id}.` }));
-  const cfg = Core.normalizeConfig({ model: 'hy-mt2-7b', prefetchSeconds: 15, batchSize: 8 });
+  const cfg = Core.normalizeConfig({ model: 'hy-mt2-7b', prefetchSeconds: 15, batchSize: 8, contextBatchSize: 8 });
   for (const cue of cues) cue.translated = 'Cached';
   delete cues[0].translated;
   assert.deepEqual(Core.pickBatch(cues, 1000, cfg).lines.map(line => line.id), [0]);
@@ -178,17 +233,18 @@ test('urgent cues, seeks, cache gaps and short tails do not wait to form a full 
   assert.deepEqual(Core.pickBatch(cues, 33100, cfg).lines.map(line => line.id), [11, 12]);
   assert.equal(Core.pickBatch(cues, 40000, cfg), null);
   for (const cue of cues) delete cue.translated;
-  assert.equal(Core.pickBatch(cues, 0, { ...cfg, batchSize: 1 }).lines.length, 1);
-  assert.equal(Core.pickBatch(cues, 0, { ...cfg, batchSize: 4 }).lines.length, 4);
-  assert.equal(Core.pickBatch(cues, 0, { ...cfg, batchSize: 6 }).lines.length, 6);
+  for (const cue of cues.slice(0, 10)) cue.translated = 'Cached';
+  delete cues[2].translated;
+  assert.deepEqual(Core.pickBatch(cues, 1000, cfg).lines.map(line => line.id), [2], 'fill a nearby hole without pulling later missing cues into the batch');
   assert.deepEqual(Core.pickBatch(cues, 100000, cfg), null);
 });
 
-test('turning off context and other models keep the configured prefetch boundary', () => {
+test('ordinary mode keeps the configured prefetch boundary and batch limits for every model', () => {
   const cues = Array.from({ length: 40 }, (_, id) => ({ id, start: id * 3000, end: id * 3000 + 2800, text: `Line ${id}.` }));
   const cfg = Core.normalizeConfig({ model: 'hy-mt2-1.8b', prefetchSeconds: 15, batchSize: 20, useContext: false });
   assert.deepEqual(Core.pickBatch(cues, 0, cfg).lines.map(line => line.id), [0, 1, 2, 3, 4, 5]);
-  assert.deepEqual(Core.pickBatch(cues, 0, { ...cfg, useContext: true, model: 'another-model' }).lines.map(line => line.id), [0, 1, 2, 3, 4, 5]);
+  assert.deepEqual(Core.pickBatch(cues, 0, { ...cfg, model: 'another-model' }).lines.map(line => line.id), [0, 1, 2, 3, 4, 5]);
+  assert.equal(Core.pickBatch(cues, 0, { ...cfg, batchSize: 1 }).lines.length, 1);
 });
 
 test('contextual output cannot shift IDs, guess unnumbered alignment or copy reference text', () => {

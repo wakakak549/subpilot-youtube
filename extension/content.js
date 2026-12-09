@@ -16,6 +16,7 @@
   let fallbackController = new AbortController();
   let fallbackURL = null, fallbackTimer = null;
   const triedURLs = new Set();
+  const failedCueIds = new Set();
   const labels = {
     IDLE: '打开 YouTube 视频', OFF: '翻译已关闭', WAITING: '等待字幕', NO_CAPTIONS: '没有可用字幕',
     LIVE: '暂不支持直播字幕', CONFIG: '待配置翻译接口', TRANSLATING: '正在翻译', PAUSED: '已暂停',
@@ -50,7 +51,7 @@
     else code = 'READY';
     return {
       code, label: labels[code], videoId, error,
-      ready: cues.filter(cue => cue.translated).length, total: cues.length,
+      ready: cues.filter(cue => cue.translated).length, total: cues.length, failed: failedCueIds.size,
       requests, cacheHits, sourceLang: sourceLanguage || tracks.find(track => Core.trackKey(new URL(track.baseUrl)) === trackId.split(':')[0])?.languageCode || '',
       enabled: Boolean(config?.enabled)
     };
@@ -67,6 +68,7 @@
     videoId = nextId;
     cues = []; tracks = []; trackId = ''; fingerprint = ''; sourceIsChinese = false; sourceLanguage = '';
     error = null; isLive = false; playerDataReceived = false;
+    failedCueIds.clear();
     captionSequence = 0; fallbackURL = null; bufferedCaption = null; videoTitle = '';
     startedAt = Date.now(); ccTried = false; requests = 0; cacheHits = 0;
     restoreNative();
@@ -144,7 +146,7 @@
     const index = Core.activeIndex(cues, (video?.currentTime || 0) * 1000);
     const cue = cues[index];
     const ready = cue?.translated;
-    const canShow = !blocked && cue && (config.viewMode === 'original' ||
+    const canShow = !blocked && cue && !failedCueIds.has(cue.id) && (config.viewMode === 'original' ||
       (config.viewMode === 'bilingual' && (!error || ready) && currentState.code !== 'CONFIG') ||
       (config.viewMode === 'translated' && ready));
     player.classList.toggle('ytai-hide-native', Boolean(canShow));
@@ -203,6 +205,7 @@
     if (fingerprint === nextTrack) return;
     invalidateRequest();
     cues = parsed; trackId = nextTrack; fingerprint = nextTrack; error = null;
+    failedCueIds.clear();
     sourceIsChinese = chineseSource;
     sourceLanguage = sourceTrack?.languageCode || url.searchParams.get('lang') || url.searchParams.get('tlang') || '';
     clearTimeout(fallbackTimer);
@@ -246,7 +249,7 @@
     syncRoute();
     if (!config?.enabled || !videoId || !video || video.paused || video.seeking || !captionsOn() || isLive || sourceIsChinese || player?.classList.contains('ad-showing') || pending || error || config.viewMode === 'original') return;
     if (!config.model || (!config.hasApiKey && new URL(config.baseURL).hostname === 'api.openai.com')) { render(); return; }
-    const batch = Core.pickBatch(cues, video.currentTime * 1000, config);
+    const batch = Core.pickBatch(cues, video.currentTime * 1000, config, failedCueIds);
     if (!batch) return;
     const epoch = requestVersion;
     const sourceGeneration = generation;
@@ -260,10 +263,13 @@
         const text = typeof line.text === 'string' ? Core.cleanTranslationText(line.text, line.id) : '';
         if (cues[line.id] && Core.isTranslationPlausible(text, cues[line.id].text)) cues[line.id].translated = text;
       }
+      for (const id of response?.failedCueIds || []) failedCueIds.add(id);
       requests += response?.requests || 0;
       cacheHits += response?.cached || 0;
       if (response?.error && response.error.code !== 'CANCELLED') error = response.error;
-      if (!response || (!response.error && !(response.translations?.length))) error = { code: 'FORMAT', message: '未取得译文，翻译已暂停' };
+      if (!response || (!response.error && !response.translations?.length && !response.failedCueIds?.length)) {
+        error = { code: 'FORMAT', message: '未取得译文，翻译已暂停' };
+      }
     } catch {
       if (epoch === requestVersion) error = { code: 'DISCONNECTED', message: '插件连接中断' };
     } finally {
@@ -279,11 +285,15 @@
   }
 
   function applyConfig(next) {
-    const changed = config && ['baseURL', 'model', 'apiFormat', 'targetLang', 'reasoningEffort', 'structuredOutput', 'useContext'].some(key => config[key] !== next[key]);
+    const changed = config && (['baseURL', 'model', 'apiFormat', 'targetLang', 'reasoningEffort', 'structuredOutput', 'useContext'].some(key => config[key] !== next[key]) ||
+      (next.useContext && config.contextBatchSize !== next.contextBatchSize));
     config = next;
     invalidateRequest();
     error = null;
-    if (changed) for (const cue of cues) delete cue.translated;
+    if (changed) {
+      failedCueIds.clear();
+      for (const cue of cues) delete cue.translated;
+    }
     if (!config.enabled) restoreNative();
     else {
       if (bufferedCaption) { const data = bufferedCaption; bufferedCaption = null; acceptCaptions(data); }
@@ -307,6 +317,7 @@
         if (config?.useContext) {
           invalidateRequest();
           for (const cue of cues) delete cue.translated;
+          failedCueIds.clear();
           error = null;
         }
       }
@@ -334,6 +345,7 @@
     else if (message?.type === 'CONFIG_CHANGED') { applyConfig(message.config); respond({ ok: true }); }
     else if (message?.type === 'RETRY_TRANSLATION') {
       error = null; startedAt = Date.now(); triedURLs.clear(); ccTried = false;
+      failedCueIds.clear();
       invalidateRequest(); requestPlayerData();
       if (fallbackURL && !cues.length) scheduleFallback(fallbackURL);
       pump(); render(); respond({ ok: true });

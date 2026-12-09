@@ -39,6 +39,8 @@ h2 { font-size: 15px; font-weight: 650; }
 .section-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 17px; }
 .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 16px 20px; }
 .field { min-width: 0; }
+#ordinaryPrefetch[aria-disabled="true"] { opacity: .55; }
+#ordinaryPrefetch input:disabled { cursor: not-allowed; }
 .field > label { display: block; font-size: 13px; margin-bottom: 6px; }
 .full { grid-column: 1 / -1; }
 .input-group { display: flex; align-items: center; gap: 6px; }

@@ -5,6 +5,7 @@ import { ApiError, TranslationCache, TranslationService, requestBody, requestCha
 
 const Core = globalThis.YTAICore;
 const merged = JSON.parse(await readFile(new URL('./fixtures/hy-merged-paragraph.json', import.meta.url), 'utf8'));
+const passageFallback = JSON.parse(await readFile(new URL('./fixtures/hy-passage-fallback.json', import.meta.url), 'utf8'));
 const config = Core.normalizeConfig({ apiKey: 'test-key' });
 const payload = {
   videoId: 'abcdefghijk', trackId: 'en:caption-hash',
@@ -172,6 +173,8 @@ test('Hy-MT2 uses its plain translation prompt and recommended sampling instead 
   assert.equal(body.repetition_penalty, 1.05);
   assert.equal(body.messages.length, 1);
   assert.match(body.messages[0].content, /只需要输出翻译后的结果/);
+  assert.match(body.messages[0].content, /连续字幕段落/);
+  assert.match(body.messages[0].content, /插件会按标记拆分回原时间轴/);
   assert.match(body.messages[0].content, /\[0\] Hello\./);
   assert.match(body.messages[0].content, /\[4\] World\./);
   assert.match(body.messages[0].content, /保留各行开头的数字标记/);
@@ -197,12 +200,17 @@ test('context is bounded, quoted as reference data and omitted entirely when dis
   const isolated = requestBody({ ...hy, useContext: false }, payload.lines, before, after, title);
   assert.doesNotMatch(isolated.messages[0].content, /River safety|One\.|Next|背景信息|\[999\]/);
   const general = requestBody(config, payload.lines, before, after, 'River safety');
-  assert.equal(JSON.parse(general.messages[1].content).video_title, 'River safety');
-  assert.deepEqual(JSON.parse(requestBody({ ...config, useContext: false }, payload.lines, before, after, title).messages[1].content).context_before, []);
+  const generalInput = JSON.parse(general.messages[1].content);
+  assert.equal(generalInput.video_title, 'River safety');
+  assert.equal(generalInput.subtitle_block, '[0] Hello.\n[4] World.');
+  assert.match(generalInput.rules, /continuous passage/);
+  const isolatedInput = JSON.parse(requestBody({ ...config, useContext: false }, payload.lines, before, after, title).messages[1].content);
+  assert.equal(isolatedInput.subtitle_block, undefined);
+  assert.deepEqual(isolatedInput.context_before, []);
 });
 
-test('context-assisted Hy-MT2 requests use small windows and cache by title and surrounding context', async () => {
-  const hy = Core.normalizeConfig({ baseURL: 'http://localhost:1234', model: 'hy-mt2-7b' });
+test('context-assisted Hy-MT2 requests use the configured windows and cache by title and surrounding context', async () => {
+  const hy = Core.normalizeConfig({ baseURL: 'http://localhost:1234', model: 'hy-mt2-7b', contextBatchSize: 8 });
   const lines = Array.from({ length: 20 }, (_, id) => ({ id: id + 10, text: `Sentence ${id + 10}.` }));
   const sample = { ...payload, lines, videoTitle: 'River safety', context_before: ['Before crossing.'], context_after: ['After crossing.'] };
   const prompts = [];
@@ -226,32 +234,162 @@ test('context-assisted Hy-MT2 requests use small windows and cache by title and 
   assert.ok(prompts.length > before);
 });
 
-test('context leakage and reset numbering trigger isolated retries without caching the shifted batch', async () => {
+test('general context requests use the configured windows with a retry budget for each window', async () => {
+  const lines = Array.from({ length: 17 }, (_, id) => ({ id, text: `Sentence ${id}.` }));
+  const requests = [];
+  const service = new TranslationService(new TranslationCache(memoryStorage()), { sleep: async () => {}, fetcher: async (_, options) => {
+    const input = JSON.parse(JSON.parse(options.body).messages[1].content);
+    assert.equal(input.video_title, 'Context queue test');
+    requests.push(input.subtitles.map(line => line.id));
+    const returned = requests.length === 1 ? input.subtitles.slice(1) : input.subtitles;
+    return answer(returned.map(line => ({ id: line.id, text: `句子 ${line.id}。` })));
+  } });
+  const result = await service.translate({ ...config, batchSize: 1, prefetchSeconds: 15, contextBatchSize: 8 }, { ...payload, lines, videoTitle: 'Context queue test' });
+  assert.equal(result.error, null);
+  assert.deepEqual(requests.map(ids => ids.length), [8, 1, 8, 1]);
+  assert.equal(result.translations.length, 17);
+});
+
+test('context leakage and reset numbering retry the marked group without dropping background or caching shifted text', async () => {
   const hy = Core.normalizeConfig({ baseURL: 'http://localhost:1234', model: 'hy-mt2-7b' });
   const sample = { ...payload, lines: [{ id: 10, text: 'The bank is steep.' }, { id: 11, text: 'Keep away.' }], videoTitle: 'River safety' };
   const prompts = [], cache = new TranslationCache(memoryStorage());
   const service = new TranslationService(cache, { sleep: async () => {}, fetcher: async (_, options) => {
     const prompt = JSON.parse(options.body).messages[0].content;
     prompts.push(prompt);
+    assert.match(prompt, /River safety|背景信息/);
     if (prompts.length > 1) {
-      assert.doesNotMatch(prompt, /背景信息|River safety|Previous|Next|数字标记/);
       if (prompts.length === 2) assert.equal((await cache.stats()).entries, 0);
     }
-    const content = prompts.length === 1 ? '[0] 河岸很陡。\n[1] 请远离。' : prompt.endsWith('Keep away.') ? '请远离。' : '河岸很陡。';
+    const content = prompts.length === 1 ? '[0] 河岸很陡。\n[1] 请远离。' : '[10] 河岸很陡。\n[11] 请远离。';
     return new Response(JSON.stringify({ choices: [{ message: { content } }] }));
   } });
   const result = await service.translate(hy, sample);
   assert.equal(result.error, null);
-  assert.equal(result.requests, 3);
+  assert.equal(result.requests, 2);
   assert.deepEqual(result.translations, [{ id: 10, text: '河岸很陡。' }, { id: 11, text: '请远离。' }]);
   assert.equal((await service.translate(hy, sample)).cached, 2);
+  let leakCalls = 0;
   const leaking = new TranslationService(new TranslationCache(memoryStorage()), { sleep: async () => {}, fetcher: async (_, options) => {
     const prompt = JSON.parse(options.body).messages[0].content;
-    return new Response(JSON.stringify({ choices: [{ message: { content: prompt.includes('【背景信息】') ? '【背景信息】河边安全教程。河岸很陡。' : '河岸很陡。' } }] }));
+    assert.match(prompt, /River safety/);
+    return new Response(JSON.stringify({ choices: [{ message: { content: ++leakCalls === 1 ? '【背景信息】河边安全教程。河岸很陡。' : '河岸很陡。' } }] }));
   } });
   const recovered = await leaking.translate(hy, { ...sample, lines: [sample.lines[0]] });
   assert.equal(recovered.requests, 2);
   assert.deepEqual(recovered.translations, [{ id: 10, text: '河岸很陡。' }]);
+});
+
+test('the real 32-to-28 passage failure recovers in smaller groups carrying the full passage, never isolated lines', async () => {
+  const hy = Core.normalizeConfig({ baseURL: 'http://localhost:1234', model: 'hy-mt2-1.8b', contextBatchSize: 32 });
+  const sample = { ...payload, lines: passageFallback.lines, videoTitle: passageFallback.videoTitle };
+  const cache = new TranslationCache(memoryStorage());
+  const requests = [];
+  const service = new TranslationService(cache, { sleep: async () => {}, fetcher: async (_, options) => {
+    const prompt = JSON.parse(options.body).messages[0].content;
+    const ids = [...prompt.matchAll(/^\[(\d+)\]/gm)].map(match => Number(match[1]));
+    requests.push(ids);
+    const background = JSON.parse(prompt.split('\n')[1]);
+    assert.equal(background.视频标题, sample.videoTitle);
+    assert.ok(ids.length >= 2);
+    if (requests.length === 2) assert.equal((await cache.stats()).entries, 0, 'the shifted prefix must never be cached');
+    if (requests.length > 1) assert.equal(background.完整原段落, sample.lines.map(line => line.text).join(' '));
+    const content = requests.length === 1 ? passageFallback.incompleteResponse :
+      ids.slice(0, ids.length > 8 ? ids.length - 1 : ids.length).map(id => `[${id}] 译文 ${id}。`).join('\n');
+    return new Response(JSON.stringify({ choices: [{ message: { content } }] }));
+  } });
+  const result = await service.translate(hy, sample);
+  assert.equal(result.error, null);
+  assert.deepEqual(requests.map(ids => ids.length), [32, 16, 8, 8, 16, 8, 8]);
+  assert.deepEqual(result.translations, sample.lines.map(({ id }) => ({ id, text: `译文 ${id}。` })));
+  assert.equal((await service.translate(hy, sample)).cached, 32);
+  assert.equal(requests.length, 7);
+});
+
+test('unrecoverable contextual groups use original captions after one recovery request per cue', async () => {
+  const hy = Core.normalizeConfig({ baseURL: 'http://localhost:1234', model: 'hy-mt2-1.8b', contextBatchSize: 5 });
+  const lines = passageFallback.lines.slice(0, 5);
+  const sizes = [];
+  const cache = new TranslationCache(memoryStorage());
+  const service = new TranslationService(cache, { sleep: async () => {}, fetcher: async (_, options) => {
+    const prompt = JSON.parse(options.body).messages[0].content;
+    const target = prompt.split('【待翻译文本】\n').at(-1);
+    sizes.push(target.split('\n').length);
+    // A leaked background marker is invalid even in a single-cue response.
+    return new Response(JSON.stringify({ choices: [{ message: { content: '【背景信息】把所有字幕合成的一段。' } }] }));
+  } });
+  const result = await service.translate(hy, { ...payload, lines, videoTitle: passageFallback.videoTitle });
+  assert.deepEqual(sizes, [5, 2, 2, 2, 1, 1, 3, 3, 3, 1, 1, 1]);
+  assert.equal(result.error, null);
+  assert.deepEqual(result.failedCueIds, lines.map(line => line.id));
+  assert.deepEqual(result.translations, []);
+  assert.equal((await cache.stats()).entries, 0);
+});
+
+test('context recovery saves successful single cues under their original IDs', async () => {
+  const hy = Core.normalizeConfig({ baseURL: 'http://localhost:1234', model: 'hy-mt2-1.8b', contextBatchSize: 5 });
+  const lines = passageFallback.lines.slice(0, 5).map((line, index) => ({ ...line, id: 10 + index * 3 }));
+  const sample = { ...payload, lines, videoTitle: passageFallback.videoTitle };
+  const expected = [{ id: lines[1].id, text: '这是有原因的。' }, { id: lines[4].id, text: '他们崇拜的神居于高处。' }];
+  const bySource = new Map(expected.map(({ id, text }) => [lines.find(line => line.id === id).text, text]));
+  const requests = [];
+  const cache = new TranslationCache(memoryStorage());
+  const service = new TranslationService(cache, { sleep: async () => {}, fetcher: async (_, options) => {
+    const prompt = JSON.parse(options.body).messages[0].content;
+    const target = prompt.split('【待翻译文本】\n').at(-1);
+    const ids = [...target.matchAll(/^\[(\d+)\]/gm)].map(match => Number(match[1]));
+    requests.push({ target, ids, background: JSON.parse(prompt.split('\n')[1]) });
+    // A numbered group can have valid rows and a rejected row. It must not seed the cache.
+    const content = ids.length ? ids.map((id, index) => '[' + id + '] ' +
+      (index ? '批量译文。' : '【背景信息】错误译文。')).join('\n') : bySource.get(target) ?? '【背景信息】错误译文。';
+    return new Response(JSON.stringify({ choices: [{ message: { content } }] }));
+  } });
+  const result = await service.translate(hy, sample);
+  assert.deepEqual(requests.filter(({ ids }) => ids.length).map(({ ids }) => ids.length), [5, 2, 2, 2, 3, 3, 3]);
+  const singleRequests = requests.filter(({ ids }) => !ids.length);
+  assert.deepEqual(singleRequests.map(({ target }) => target), lines.map(line => line.text));
+  for (const { background } of singleRequests) {
+    assert.equal(background.视频标题, sample.videoTitle);
+    assert.equal(background.完整原段落, lines.map(line => line.text).join(' '));
+  }
+  assert.equal(result.error, null);
+  assert.deepEqual(result.translations, expected);
+  assert.deepEqual(result.failedCueIds, [lines[0].id, lines[2].id, lines[3].id]);
+  assert.equal((await cache.stats()).entries, expected.length);
+  const cached = await service.translate(hy, sample);
+  assert.equal(cached.cached, expected.length);
+  assert.deepEqual(cached.translations, expected);
+});
+
+test('context cache identity covers the whole passage and does not reuse the previous isolated fallback cache', async () => {
+  const hy = Core.normalizeConfig({ baseURL: 'http://localhost:1234', model: 'hy-mt2-1.8b', contextBatchSize: 16 });
+  const sample = { ...payload, lines: passageFallback.lines.slice(0, 16), videoTitle: passageFallback.videoTitle };
+  const storage = memoryStorage();
+  const oldEntries = {};
+  for (const [index, line] of sample.lines.entries()) {
+    const background = { videoTitle: sample.videoTitle, before: [...sample.context_before, ...sample.lines.slice(0, index).map(line => line.text)].slice(-3),
+      after: [...sample.lines.slice(index + 1).map(line => line.text), ...sample.context_after].slice(0, 3) };
+    const key = await Core.digest(JSON.stringify([6, hy.baseURL, hy.model, hy.targetLang, hy.reasoningEffort, true,
+      sample.videoId, sample.trackId, line.id, line.text, true, background]));
+    oldEntries[key] = { text: '旧的无背景逐句译文', used: Date.now() };
+  }
+  await storage.set({ translationCache: { version: 6, entries: oldEntries } });
+  const service = new TranslationService(new TranslationCache(storage), { fetcher: async (_, options) => {
+    const ids = [...JSON.parse(options.body).messages[0].content.matchAll(/^\[(\d+)\]/gm)].map(match => Number(match[1]));
+    return new Response(JSON.stringify({ choices: [{ message: { content: ids.map(id => `[${id}] 译文 ${id}。`).join('\n') } }] }));
+  } });
+  assert.equal((await service.translate(hy, sample)).cached, 0);
+  assert.equal((await service.translate(hy, sample)).cached, 16);
+  const changed = { ...sample, lines: sample.lines.map(line => line.id === 15 ? { ...line, text: 'A different ending changes the passage.' } : line) };
+  assert.equal((await service.translate(hy, changed)).cached, 0, 'even a distant ending can change the meaning of the first cue');
+});
+
+test('context mode validates IDs even before the title or adjacent reference captions arrive', async () => {
+  const hy = Core.normalizeConfig({ baseURL: 'http://localhost:1234', model: 'hy-mt2-1.8b' });
+  const result = await requestChat(hy, [{ id: 10, text: 'Hello.' }, { id: 11, text: 'World.' }], [], [], undefined,
+    async () => new Response(JSON.stringify({ choices: [{ message: { content: '[0] 你好。\n[1] 世界。' } }] })));
+  assert.deepEqual(result.translations, []);
+  assert.equal(result.retryIndividually, true);
 });
 
 test('Hy-MT2 plain responses translate all IDs and cache them', async () => {
@@ -272,7 +410,7 @@ test('Hy-MT2 plain responses translate all IDs and cache them', async () => {
 });
 
 test('Hy-MT2 prompt echoes retry only rejected IDs with a simple single-subtitle prompt', async () => {
-  const hy = Core.normalizeConfig({ baseURL: 'http://localhost:1234', model: 'hy-mt2-7b' });
+  const hy = Core.normalizeConfig({ baseURL: 'http://localhost:1234', model: 'hy-mt2-7b', useContext: false });
   const storage = memoryStorage(), cache = new TranslationCache(storage);
   const prompts = [];
   const service = new TranslationService(cache, { fetcher: async (_, options) => {
@@ -294,8 +432,8 @@ test('Hy-MT2 prompt echoes retry only rejected IDs with a simple single-subtitle
   assert.equal(prompts.length, 2);
 });
 
-test('persistent prompt echoes are bounded, reported and never cached', async () => {
-  const hy = Core.normalizeConfig({ baseURL: 'http://localhost:1234', model: 'hy-mt2-7b' });
+test('persistent prompt echoes in ordinary mode are bounded, reported and never cached', async () => {
+  const hy = Core.normalizeConfig({ baseURL: 'http://localhost:1234', model: 'hy-mt2-7b', useContext: false });
   const cache = new TranslationCache(memoryStorage());
   let calls = 0;
   const service = new TranslationService(cache, { fetcher: async () => {
@@ -456,8 +594,8 @@ test('100-subtitle requests grow their output budget and return and cache every 
     assert.equal(JSON.parse(body.messages[1].content).subtitles.length, 100);
     return answer(translations);
   } });
-  assert.equal((await service.translate(config, { ...payload, lines })).error, null);
-  const repeated = await service.translate(config, { ...payload, lines });
+  assert.equal((await service.translate({ ...config, useContext: false }, { ...payload, lines })).error, null);
+  const repeated = await service.translate({ ...config, useContext: false }, { ...payload, lines });
   assert.equal(repeated.cached, 100);
   assert.deepEqual(repeated.translations, translations);
   assert.equal(calls, 1);

@@ -10,7 +10,7 @@
   <main class="page">
     <header class="page-header">
       <div class="brand"><img src="icons/icon48.png" alt=""><div><h1>SubPilot</h1><p class="muted">YouTube AI 双语字幕 · 设置</p></div></div>
-      <a href="https://developers.openai.com/api/docs/models/gpt-6.1-sol" target="_blank" rel="noopener noreferrer">模型文档</a>
+      <a id="modelDocs" href="https://github.com/wakakak549/subpilot-youtube#configure-your-api" target="_blank" rel="noopener noreferrer">模型文档</a>
     </header>
     <form id="configForm">
       <section class="section">
@@ -20,6 +20,7 @@
           <div class="field full"><label for="apiKey">API 密钥</label><div class="input-group"><input id="apiKey" type="password" autocomplete="off" spellcheck="false" placeholder="本地接口可留空"><button type="button" id="toggleKey" class="icon-button" title="显示密钥" aria-label="显示密钥"><i data-lucide="eye"></i></button></div></div>
           <div class="field"><label for="model">模型</label><div class="input-group"><input id="model" type="text" list="modelOptions" required placeholder="gpt-6.1-sol" autocomplete="off" spellcheck="false"><button type="button" id="loadModels" class="icon-button" title="获取模型列表" aria-label="获取模型列表"><i data-lucide="refresh-cw"></i></button></div><datalist id="modelOptions"></datalist></div>
           <div class="field"><label for="targetLang">目标语言</label><select id="targetLang"><option>简体中文</option><option>繁體中文</option><option>English</option><option>日本語</option><option>한국어</option></select></div>
+          <p id="modelHelp" class="muted full" role="status" hidden></p>
         </div>
         <details>
           <summary>接口兼容设置</summary>
@@ -42,9 +43,17 @@
       <section class="section">
         <div class="section-title"><h2>提前翻译</h2></div>
         <div class="fields">
-          <div class="field"><div class="range-label"><label for="prefetchSeconds">预取时长</label><output id="prefetchSecondsValue"></output></div><input id="prefetchSeconds" type="range" min="15" max="600" step="5"></div>
-          <div class="field"><label for="batchSize">每次翻译段数</label><input id="batchSize" type="number" min="1" max="100" step="1" required></div>
-          <div class="field full"><label class="check"><input id="useContext" type="checkbox" aria-describedby="contextHelp">结合标题与前后字幕翻译</label><p id="contextHelp" class="muted">发送视频标题和前后各最多 3 条字幕帮助理解。Hy-MT2 每批最多 8 条，为补齐一批可额外预取最多 30 秒，仍逐句显示。关闭后按原有批量配置翻译。</p></div>
+          <div class="field full"><label class="check"><input id="useContext" type="checkbox" aria-describedby="contextHelp">结合标题与前后字幕翻译</label><p id="contextHelp" class="muted">默认每批 16 条，可调为 1–256 条；连续可播放的译文剩一半时补译下一批，不受下方设置限制。结合视频标题与前后各最多 3 条字幕理解语境，按原时间轴逐条显示。</p></div>
+          <div id="contextBatchControls" class="fields full" aria-describedby="contextBatchHelp">
+            <p id="contextBatchHelp" class="muted full">上下文批量只在开启上下文翻译时生效，播放到当前批次的一半后启动下一批。</p>
+            <div class="field"><div class="range-label"><label for="contextBatchSize">上下文每批条数</label><output id="contextBatchSizeValue"></output></div><input id="contextBatchSize" type="range" min="1" max="256" step="1"></div>
+            <div class="field"><label for="contextBatchCustom">自定义条数</label><input id="contextBatchCustom" type="number" min="1" max="256" step="1" required></div>
+          </div>
+          <div id="ordinaryPrefetch" class="fields full" aria-describedby="ordinaryHelp">
+            <p id="ordinaryHelp" class="muted full">以下设置仅在关闭上下文翻译时生效，原有数值会保留。</p>
+            <div class="field"><div class="range-label"><label for="prefetchSeconds">预取时长</label><output id="prefetchSecondsValue"></output></div><input id="prefetchSeconds" type="range" min="15" max="600" step="5"></div>
+            <div class="field"><label for="batchSize">每次翻译段数</label><input id="batchSize" type="number" min="1" max="100" step="1" required></div>
+          </div>
         </div>
       </section>
       <section class="section"><div class="section-title"><h2>本地缓存</h2></div><div class="cache-row"><p id="cacheStats" class="muted">正在读取</p><button type="button" id="clearCache" class="danger"><i data-lucide="trash-2"></i>清空缓存</button></div></section>
